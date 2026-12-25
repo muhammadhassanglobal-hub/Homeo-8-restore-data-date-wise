@@ -1122,7 +1122,6 @@
               <td style="white-space:nowrap;">
                 <button class="btn btn-ghost btn-sm inv-vial" data-id="${p.id}" type="button">Barcode</button>
                 <button class="btn btn-accent btn-sm inv-edit" data-id="${p.id}" type="button">Edit</button>
-                <button class="btn btn-danger btn-sm inv-arch" data-id="${p.id}" type="button">Delete</button>
               </td>
             </tr>`;
         }).join("") + (remainingInv > 0 ? `<tr><td colspan="12" style="text-align:center;padding:10px;"><button type="button" id="inv-load-more-btn" class="btn btn-ghost btn-sm">Load More (${remainingInv} remaining)</button></td></tr>` : "");
@@ -1132,10 +1131,7 @@
 
         tbody.querySelectorAll(".inv-vial").forEach((b) => b.addEventListener("click", () => openBarcodeModal(DB.products.find((x) => x.id === Number(b.dataset.id)))));
         tbody.querySelectorAll(".inv-edit").forEach((b) => b.addEventListener("click", () => openVariantModal(DB.products.find((x) => x.id === Number(b.dataset.id)))));
-        tbody.querySelectorAll(".inv-arch").forEach((b) => b.addEventListener("click", () => {
-          const p = DB.products.find((x) => x.id === Number(b.dataset.id));
-          if (p) { p.is_active = false; p.deleted_at = new Date().toISOString(); addAudit("DELETE_VARIANT", `Archived ${p.sku}`); persistDB(); renderInventoryTable(); renderPosGrid(); refreshAlerts(); showToast("Variant removed."); }
-        }));
+
 
         // Bulk selection checkbox handling
         const selAll = $("inv-select-all");
@@ -1171,25 +1167,34 @@
         $("inv-delete-selected-btn").addEventListener("click", () => {
           const ids = Array.from(document.querySelectorAll("#inv-table-body .inv-row-chk:checked")).map((c) => Number(c.dataset.id));
           if (!ids.length) return;
+          const previewNames = DB.products.filter((p) => ids.includes(p.id)).slice(0, 5).map((p) => `${p.name} (${p.potency})`).join(", ");
           openModal(`
-            <div class="modal-header"><h3>Delete Selected Stock</h3><button class="btn btn-ghost btn-sm" data-close-modal type="button">✕</button></div>
-            <p style="font-size:13.5px;color:var(--text-muted);margin:10px 0 16px;">Are you sure you want to delete <strong>${ids.length}</strong> selected medicine(s) from inventory? Your receipt history, master setup, and store settings will stay safe.</p>
+            <div class="modal-header"><h3>Permission Required — Delete Marked Stock</h3><button class="btn btn-ghost btn-sm" data-close-modal type="button">✕</button></div>
+            <p style="font-size:13.5px;color:var(--text-muted);margin:10px 0 10px;">You marked <strong>${ids.length}</strong> medicine(s) for deletion${previewNames ? `: <strong>${esc(previewNames)}</strong>${ids.length > 5 ? "..." : ""}` : ""}.</p>
+            <p style="font-size:12.5px;color:var(--text-muted);margin-bottom:12px;">Deleted items move to <strong>Restore</strong> (and can be restored by date or permanently erased later). Receipt history &amp; settings stay safe.</p>
+            <label style="display:flex;align-items:center;gap:8px;padding:9px 10px;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.4);border-radius:8px;color:#fca5a5;cursor:pointer;margin-bottom:12px;">
+              <input type="checkbox" id="perm-del-sel-chk" style="width:16px;height:16px;min-height:16px;" />
+              <span>Yes, I give permission to delete these <strong>${ids.length}</strong> marked item(s)</span>
+            </label>
             <div class="modal-footer">
               <button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
-              <button type="button" class="btn btn-danger" id="confirm-del-sel-btn">Yes, Delete ${ids.length}</button>
+              <button type="button" class="btn btn-danger" id="confirm-del-sel-btn" disabled>Confirm Delete (${ids.length})</button>
             </div>
           `, "modal-sm");
+          $("perm-del-sel-chk").addEventListener("change", (e) => { $("confirm-del-sel-btn").disabled = !e.target.checked; });
           $("confirm-del-sel-btn").addEventListener("click", () => {
+            if (!$("perm-del-sel-chk").checked) return;
             let count = 0;
-            const _delTs = new Date().toISOString(); DB.products.forEach((p) => { if (ids.includes(p.id) && p.is_active) { p.is_active = false; p.deleted_at = _delTs; count++; } });
-            addAudit("BULK_DELETE_STOCK", `Removed ${count} selected stock variants`);
+            const _delTs = new Date().toISOString();
+            DB.products.forEach((p) => { if (ids.includes(p.id) && p.is_active) { p.is_active = false; p.deleted_at = _delTs; p._updated_at = _delTs; count++; } });
+            addAudit("BULK_DELETE_STOCK", `Removed ${count} marked stock variants`);
             persistDB();
             closeModal();
             populatePosFilters();
             renderInventoryTable();
             renderPosGrid();
             refreshAlerts();
-            showToast(`Deleted ${count} selected medicine(s)!`);
+            showToast(`Deleted ${count} marked medicine(s)! (Recoverable in Restore)`);
           });
         });
       }
@@ -1199,15 +1204,22 @@
           const activeCount = DB.products.filter((p) => p.is_active).length;
           if (!activeCount) { showToast("Inventory is already empty.", true); return; }
           openModal(`
-            <div class="modal-header"><h3>Clear All Stock (${activeCount} items)</h3><button class="btn btn-ghost btn-sm" data-close-modal type="button">✕</button></div>
-            <p style="font-size:13.5px;color:var(--text-muted);margin:10px 0 16px;">Are you sure you want to clear all <strong>${activeCount}</strong> medicines from your stock? Your <strong>Shop Profile, Master Setup, Customers &amp; Receipt History</strong> will stay completely safe.</p>
+            <div class="modal-header"><h3>Permission Required — Clear All Stock</h3><button class="btn btn-ghost btn-sm" data-close-modal type="button">✕</button></div>
+            <p style="font-size:13.5px;color:var(--text-muted);margin:10px 0 12px;">Are you sure you want to clear all <strong>${activeCount}</strong> medicines from active stock? Your <strong>Shop Profile, Master Setup, Customers &amp; Receipt History</strong> will stay completely safe.</p>
+            <label style="display:flex;align-items:center;gap:8px;padding:9px 10px;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.4);border-radius:8px;color:#fca5a5;cursor:pointer;margin-bottom:12px;">
+              <input type="checkbox" id="perm-clear-all-chk" style="width:16px;height:16px;min-height:16px;" />
+              <span>Yes, I give permission to clear all <strong>${activeCount}</strong> stock items</span>
+            </label>
             <div class="modal-footer">
               <button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
-              <button type="button" class="btn btn-danger" id="confirm-clear-all-btn">Yes, Clear All Stock</button>
+              <button type="button" class="btn btn-danger" id="confirm-clear-all-btn" disabled>Confirm Clear All</button>
             </div>
           `, "modal-sm");
+          $("perm-clear-all-chk").addEventListener("change", (e) => { $("confirm-clear-all-btn").disabled = !e.target.checked; });
           $("confirm-clear-all-btn").addEventListener("click", () => {
-            const _clrTs = new Date().toISOString(); DB.products.forEach((p) => { if (p.is_active) { p.is_active = false; p.deleted_at = _clrTs; } });
+            if (!$("perm-clear-all-chk").checked) return;
+            const _clrTs = new Date().toISOString();
+            DB.products.forEach((p) => { if (p.is_active) { p.is_active = false; p.deleted_at = _clrTs; p._updated_at = _clrTs; } });
             addAudit("CLEAR_ALL_STOCK", `Cleared all ${activeCount} stock variants`);
             persistDB();
             closeModal();
@@ -1238,6 +1250,17 @@
             </div>
             ${uniqueDates.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">${uniqueDates.slice(0, 6).map((d) => `<button type="button" class="btn btn-ghost btn-sm restore-quick-date" data-date="${esc(d)}">${esc(d)}</button>`).join("")}</div>` : ""}
             ${undatedCount > 0 ? `<div style="font-size:12px;color:#fbbf24;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);padding:8px 10px;border-radius:8px;margin-bottom:12px;">Note: <strong>${undatedCount}</strong> item(s) were deleted before date-tracking was added. Use <strong>Restore ALL</strong> below to bring them back.</div>` : ""}
+            <div style="margin-top:10px;padding:10px;background:rgba(239,68,68,0.10);border:1px solid rgba(239,68,68,0.35);border-radius:8px;">
+              <div style="font-size:12px;font-weight:700;color:#fca5a5;margin-bottom:6px;">Permanent Delete (Cannot Be Undone)</div>
+              <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-muted);cursor:pointer;margin-bottom:8px;">
+                <input type="checkbox" id="restore-perm-del-chk" style="width:15px;height:15px;min-height:15px;" />
+                <span>I give permission to permanently erase deleted items (no recovery after this)</span>
+              </label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-danger btn-sm" id="perm-del-date-btn" disabled>Permanent Delete Date (0)</button>
+                <button type="button" class="btn btn-danger btn-sm" id="perm-del-all-btn" disabled>Permanent Delete ALL (${archived.length})</button>
+              </div>
+            </div>
             <div class="modal-footer" style="flex-wrap:wrap;gap:8px;">
               <button type="button" class="btn btn-ghost" data-close-modal>Cancel</button>
               <button type="button" class="btn btn-accent" id="confirm-restore-date-btn">Restore Selected Date</button>
@@ -1248,12 +1271,23 @@
           const updatePreview = () => {
             const dVal = $("restore-date-input").value;
             const matches = archived.filter((p) => p.deleted_at && String(p.deleted_at).slice(0, 10) === dVal);
+            const permOk = Boolean($("restore-perm-del-chk")?.checked);
             $("restore-date-preview").textContent = dVal
               ? `${matches.length} deleted medicine(s) found on ${dVal}.`
               : "Choose a valid date.";
             $("confirm-restore-date-btn").textContent = `Restore Date (${matches.length})`;
             $("confirm-restore-date-btn").disabled = matches.length === 0;
+            if ($("perm-del-date-btn")) {
+              $("perm-del-date-btn").textContent = `Permanent Delete Date (${matches.length})`;
+              $("perm-del-date-btn").disabled = !permOk || matches.length === 0;
+            }
+            if ($("perm-del-all-btn")) {
+              $("perm-del-all-btn").disabled = !permOk || archived.length === 0;
+            }
           };
+          if ($("restore-perm-del-chk")) {
+            $("restore-perm-del-chk").addEventListener("change", updatePreview);
+          }
           $("restore-date-input").addEventListener("input", updatePreview);
           $("restore-date-input").addEventListener("change", updatePreview);
           document.querySelectorAll(".restore-quick-date").forEach((b) => {
@@ -1300,6 +1334,46 @@
             });
             finishRestore(count, `Restored all ${count} archived stock variants`);
           });
+
+          const recordPermanentSkus = (removedList) => {
+            DB._permanently_deleted_skus = Array.isArray(DB._permanently_deleted_skus) ? DB._permanently_deleted_skus : [];
+            removedList.forEach((p) => {
+              if (p.sku && !DB._permanently_deleted_skus.includes(p.sku)) DB._permanently_deleted_skus.push(p.sku);
+            });
+          };
+
+          if ($("perm-del-date-btn")) {
+            $("perm-del-date-btn").addEventListener("click", () => {
+              if (!$("restore-perm-del-chk")?.checked) return;
+              const dVal = $("restore-date-input").value;
+              const toRemove = DB.products.filter((p) => !p.is_active && p.deleted_at && String(p.deleted_at).slice(0, 10) === dVal);
+              if (!toRemove.length) return;
+              if (!window.confirm(`PERMANENT DELETE ${toRemove.length} medicine(s) deleted on ${dVal}?\n\nThis will erase them permanently from this device and Cloud.`)) return;
+              recordPermanentSkus(toRemove);
+              DB.products = DB.products.filter((p) => !(!p.is_active && p.deleted_at && String(p.deleted_at).slice(0, 10) === dVal));
+              addAudit("PERMANENT_DELETE_STOCK", `Permanently erased ${toRemove.length} archived items from ${dVal}`);
+              persistDB();
+              closeModal();
+              renderInventoryTable();
+              showToast(`Permanently deleted ${toRemove.length} item(s) from ${dVal}!`);
+            });
+          }
+
+          if ($("perm-del-all-btn")) {
+            $("perm-del-all-btn").addEventListener("click", () => {
+              if (!$("restore-perm-del-chk")?.checked) return;
+              const toRemove = DB.products.filter((p) => !p.is_active);
+              if (!toRemove.length) return;
+              if (!window.confirm(`PERMANENT DELETE ALL ${toRemove.length} archived medicine(s)?\n\nThis cannot be undone.`)) return;
+              recordPermanentSkus(toRemove);
+              DB.products = DB.products.filter((p) => p.is_active);
+              addAudit("PERMANENT_DELETE_STOCK", `Permanently erased all ${toRemove.length} archived items`);
+              persistDB();
+              closeModal();
+              renderInventoryTable();
+              showToast(`Permanently deleted all ${toRemove.length} archived item(s)!`);
+            });
+          }
         });
       }
 

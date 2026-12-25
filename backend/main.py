@@ -2296,3 +2296,14 @@ def save_sync_history_checkpoint(date_key: str, payload: dict = _Body(...)):
     payload["_server_synced_at"] = datetime.utcnow().isoformat() + "Z"
     _write_history_snapshot(date_key, payload)
     return {"status": "saved", "date": date_key, "synced_at": payload["_server_synced_at"]}
+
+
+@app.delete("/api/sync/history/{date_key}")
+def delete_sync_history_by_date(date_key: str):
+    if not _DATE_KEY_RE.match(date_key):
+        raise HTTPException(status_code=400, detail="Invalid date key format. Use YYYY-MM-DD.")
+    target = HISTORY_DIR / f"{date_key}.json"
+    if not target.exists():
+        raise HTTPException(status_code=404, detail=f"No backup found for date {date_key}.")
+    target.unlink()
+    return {"status": "deleted", "date": date_key}

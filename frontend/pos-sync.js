@@ -96,6 +96,8 @@
       .sort((x, y) => String(y.created_at || "").localeCompare(String(x.created_at || "")))
       .slice(0, 500);
 
+    const permDeletedSkus = mergeStringUnion(localDB._permanently_deleted_skus, remoteDB._permanently_deleted_skus);
+    const permDelSet = new Set(permDeletedSkus);
     const mergedProducts = mergeArrayByKey(
       localDB.products,
       remoteDB.products,
@@ -110,7 +112,7 @@
           stocks: { ...(other.stocks || {}), ...(winner.stocks || {}) },
         };
       }
-    );
+    ).filter((p) => !(p && !p.is_active && p.sku && permDelSet.has(p.sku)));
 
     const mergedCustomers = mergeArrayByKey(localDB.customers, remoteDB.customers, (c) => String(c.id || "") || (c.phone || c.name), pickNewerRecord);
     const mergedSuppliers = mergeArrayByKey(localDB.suppliers, remoteDB.suppliers, (s) => String(s.id || "") || s.name, pickNewerRecord);
@@ -143,6 +145,7 @@
       sales: mergedSales,
       expenses: mergedExpenses,
       auditLogs: mergedAudit,
+      _permanently_deleted_skus: permDeletedSkus,
       _local_updated_at: remoteTs > localTs ? remoteTs : (localTs || new Date().toISOString()),
     };
     APP.migrateUserPasswords(merged);
@@ -949,8 +952,57 @@
     refreshHistoryDateList();
   }
 
+  async function permanentDeleteSelectedDate() {
+    const sel = $("history-date-select");
+    const dateKey = sel?.value;
+    if (!dateKey) {
+      APP.showToast("Select a saved backup date first.", true);
+      return;
+    }
+    const ok = window.confirm(
+      `PERMISSION REQUIRED — PERMANENT DELETE\n\nAre you sure you want to PERMANENTLY delete the backup for "${dateKey}" from Cloud & PC?\n\nThis date backup cannot be recovered once deleted.`
+    );
+    if (!ok) return;
+
+    const deletedFrom = [];
+    if (isFbConnected()) {
+      try {
+        if (!FB_CFG.idToken) await fbRefreshTokenIfNeeded();
+        let res = await fetch(
+          `${FB_CFG.dbUrl}/shop_history/${encodeURIComponent(FB_CFG.localId)}/${encodeURIComponent(dateKey)}.json?auth=${encodeURIComponent(FB_CFG.idToken)}`,
+          { method: "DELETE" }
+        );
+        if (res.status === 401 && await fbRefreshTokenIfNeeded()) {
+          res = await fetch(
+            `${FB_CFG.dbUrl}/shop_history/${encodeURIComponent(FB_CFG.localId)}/${encodeURIComponent(dateKey)}.json?auth=${encodeURIComponent(FB_CFG.idToken)}`,
+            { method: "DELETE" }
+          );
+        }
+        if (res.ok) deletedFrom.push("Cloud");
+      } catch (_) {}
+    }
+
+    const base = (SYNC_CFG.url || "").trim().replace(/\/+$/, "");
+    if (base) {
+      try {
+        const res = await fetch(`${base}/api/sync/history/${encodeURIComponent(dateKey)}`, { method: "DELETE" });
+        if (res.ok) deletedFrom.push("PC");
+      } catch (_) {}
+    }
+
+    if (deletedFrom.length) {
+      APP.showToast(`Permanently deleted backup (${dateKey}) from ${deletedFrom.join(" + ")}!`);
+      refreshHistoryDateList();
+    } else {
+      APP.showToast(`Could not delete backup for ${dateKey}.`, true);
+    }
+  }
+
   if ($("history-restore-btn")) {
     $("history-restore-btn").addEventListener("click", restoreFromSelectedDate);
+  }
+  if ($("history-perm-del-btn")) {
+    $("history-perm-del-btn").addEventListener("click", permanentDeleteSelectedDate);
   }
   if ($("history-save-now-btn")) {
     $("history-save-now-btn").addEventListener("click", () => saveCheckpointNow(null, false));
