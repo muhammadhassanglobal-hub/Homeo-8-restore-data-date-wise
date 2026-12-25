@@ -320,9 +320,26 @@
         window.open(clean ? `https://wa.me/${clean}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`, "_blank");
       }
 
+      function productIdentityKey(p) {
+        if (!p || typeof p !== "object") return "";
+        const b = String(p.brand || "").trim().toLowerCase();
+        const n = String(p.name || "").trim().toLowerCase();
+        const pt = String(p.potency || "").trim().toLowerCase();
+        const pk = String(p.pack_size || "").trim().toLowerCase();
+        if (b || n) return `${b}|${n}|${pt}|${pk}`;
+        return String(p.sku || p.id || "");
+      }
+
       function generateSku(company, med, potency, pack) {
         const clean = (s, n) => String(s || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, n) || "GEN";
-        return `${clean(company.replace(/^Dr\.\s*/i, ""), 3)}-${clean(med, 3)}-${clean(potency, 5)}-${clean(pack, 5)}`;
+        const raw = `${String(company || "").trim().toLowerCase()}|${String(med || "").trim().toLowerCase()}|${String(potency || "").trim().toLowerCase()}|${String(pack || "").trim().toLowerCase()}`;
+        let h = 2166136261;
+        for (let i = 0; i < raw.length; i++) {
+          h ^= raw.charCodeAt(i);
+          h = Math.imul(h, 16777619);
+        }
+        const tag = (h >>> 0).toString(36).toUpperCase().padStart(4, "0").slice(-4);
+        return `${clean(String(company || "").replace(/^Dr\.\s*/i, ""), 3)}-${clean(med, 5)}-${clean(potency, 5)}-${clean(pack, 5)}-${tag}`;
       }
 
       const CODE39 = {
@@ -386,15 +403,17 @@
           if (f.isSlow) slow.push({ name: `${p.name} (${p.potency})`, days: f.daysSinceSale });
           if (f.expiryStatus !== "ok") exp.push({ name: p.name, batch: p.batch_no, days: f.daysToExp });
         }
+        const CAP = 80;
+        const capNote = (len) => len > CAP ? `<div style="font-size:11.5px;color:var(--text-muted);padding:4px 0;">+ ${fmtNum(len - CAP)} more items (see Inventory tab)</div>` : "";
         $("alerts-total-badge").textContent = low.length + slow.length + exp.length;
         $("alerts-dropdown").innerHTML = `
           <div style="font-weight:700;margin-bottom:6px;">Live Pharmacy Stock Alerts</div>
           <div class="alerts-section-title"><span>Low / Out of Stock</span><span>${low.length}</span></div>
-          ${low.length ? low.map((i) => `<div class="alert-item"><span>${esc(i.name)}</span><span class="badge ${i.out ? "badge-danger" : "badge-low"}">${fmtNum(i.qty)} ${esc(i.unit)}</span></div>`).join("") : '<div style="font-size:12px;color:var(--text-muted);">All stocked.</div>'}
+          ${low.length ? low.slice(0, CAP).map((i) => `<div class="alert-item"><span>${esc(i.name)}</span><span class="badge ${i.out ? "badge-danger" : "badge-low"}">${fmtNum(i.qty)} ${esc(i.unit)}</span></div>`).join("") + capNote(low.length) : '<div style="font-size:12px;color:var(--text-muted);">All stocked.</div>'}
           <div class="alerts-section-title"><span>Expiring / Expired</span><span>${exp.length}</span></div>
-          ${exp.length ? exp.map((i) => `<div class="alert-item"><span>${esc(i.name)} (${esc(i.batch)})</span><span class="badge badge-danger">${i.days < 0 ? "EXPIRED" : i.days + "d left"}</span></div>`).join("") : '<div style="font-size:12px;color:var(--text-muted);">None expiring.</div>'}
+          ${exp.length ? exp.slice(0, CAP).map((i) => `<div class="alert-item"><span>${esc(i.name)} (${esc(i.batch)})</span><span class="badge badge-danger">${i.days < 0 ? "EXPIRED" : i.days + "d left"}</span></div>`).join("") + capNote(exp.length) : '<div style="font-size:12px;color:var(--text-muted);">None expiring.</div>'}
           <div class="alerts-section-title"><span>Slow-Moving Stock</span><span>${slow.length}</span></div>
-          ${slow.length ? slow.map((i) => `<div class="alert-item"><span>${esc(i.name)}</span><span class="badge badge-slow">${i.days == null ? "Never sold" : i.days + "d idle"}</span></div>`).join("") : '<div style="font-size:12px;color:var(--text-muted);">None idle.</div>'}
+          ${slow.length ? slow.slice(0, CAP).map((i) => `<div class="alert-item"><span>${esc(i.name)}</span><span class="badge badge-slow">${i.days == null ? "Never sold" : i.days + "d idle"}</span></div>`).join("") + capNote(slow.length) : '<div style="font-size:12px;color:var(--text-muted);">None idle.</div>'}
         `;
       }
 
@@ -1338,7 +1357,8 @@
           const recordPermanentSkus = (removedList) => {
             DB._permanently_deleted_skus = Array.isArray(DB._permanently_deleted_skus) ? DB._permanently_deleted_skus : [];
             removedList.forEach((p) => {
-              if (p.sku && !DB._permanently_deleted_skus.includes(p.sku)) DB._permanently_deleted_skus.push(p.sku);
+              const k = productIdentityKey(p);
+              if (k && !DB._permanently_deleted_skus.includes(k)) DB._permanently_deleted_skus.push(k);
             });
           };
 
@@ -1535,32 +1555,99 @@
         const file = e.target.files?.[0];
         if (!file) return;
         const reader = new FileReader();
+        const parseCsvLine = (line) => {
+          const out = [];
+          let cur = "", inQ = false;
+          for (let i = 0; i < line.length; i++) {
+            const ch = line[i];
+            if (ch === '"') {
+              if (inQ && line[i + 1] === '"') { cur += '"'; i++; }
+              else inQ = !inQ;
+            } else if (ch === "," && !inQ) {
+              out.push(cur.trim()); cur = "";
+            } else {
+              cur += ch;
+            }
+          }
+          out.push(cur.trim());
+          return out;
+        };
+        const normCsvDate = (raw) => {
+          const s = String(raw || "").trim();
+          if (!s) return todayIso(365);
+          if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+          const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+          if (m) return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+          return s;
+        };
         reader.onload = () => {
-          const lines = String(reader.result || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+          const lines = String(reader.result || "").replace(/^\uFEFF/, "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
           if (lines.length < 2) { showToast("CSV file is empty or missing data rows.", true); return; }
+          const headers = parseCsvLine(lines[0]).map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, ""));
+          const findCol = (aliases, fallback) => {
+            for (const a of aliases) {
+              const idx = headers.indexOf(a);
+              if (idx !== -1) return idx;
+            }
+            return fallback;
+          };
+          const hasNamedHeader = headers.includes("company") || headers.includes("medicinename") || headers.includes("medicine") || headers.includes("saleprice");
+          const cBrand = hasNamedHeader ? findCol(["company", "brand"], 0) : 0;
+          const cName = hasNamedHeader ? findCol(["medicinename", "medicine", "name", "productname"], 1) : 1;
+          const cCat = hasNamedHeader ? findCol(["category", "type"], 2) : 2;
+          const cPot = hasNamedHeader ? findCol(["potency"], 3) : 3;
+          const cPack = hasNamedHeader ? findCol(["packingsize", "packing", "packsize", "size"], 4) : 4;
+          const cCost = hasNamedHeader ? findCol(["costprice", "cost", "purchaseprice"], -1) : 5;
+          const cSale = hasNamedHeader ? findCol(["saleprice", "price", "mrp"], -1) : 6;
+          const cDisc = hasNamedHeader ? findCol(["discountpct", "discount"], -1) : 7;
+          const cQty = hasNamedHeader ? findCol(["stockqty", "stock", "qty", "quantity"], -1) : 8;
+          const cRack = hasNamedHeader ? findCol(["racklocation", "rack", "shelf"], -1) : 9;
+          const cItemType = hasNamedHeader ? findCol(["itemtypeunit", "itemtype", "unit"], -1) : -1;
+          const cBatch = hasNamedHeader ? findCol(["batchno", "batch"], -1) : 10;
+          const cExp = hasNamedHeader ? findCol(["expirydate", "expiry", "expdate"], -1) : 11;
+
           let added = 0, skipped = 0;
+          let maxId = DB.products.reduce((m, x) => Math.max(m, Number(x.id || 0)), 0);
           const existingKeys = new Set(
             DB.products
               .filter((x) => x.is_active)
-              .map((x) => `${String(x.brand || "").trim().toLowerCase()}|${String(x.name || "").trim().toLowerCase()}|${String(x.potency || "").trim().toLowerCase()}|${String(x.pack_size || "").trim().toLowerCase()}`)
+              .map((x) => productIdentityKey(x))
           );
           for (let i = 1; i < lines.length; i++) {
-            const cols = lines[i].split(",").map((c) => c.replace(/^"|"$/g, "").trim());
-            if (cols.length < 7) continue;
-            const [brand, name, category, potency, pack, cost, sale, disc, qty, rack, batch, exp] = cols;
-            const impKey = `${String(brand || "General").trim().toLowerCase()}|${String(name || "Remedy").trim().toLowerCase()}|${String(potency || "30C").trim().toLowerCase()}|${String(pack || "30ml").trim().toLowerCase()}`;
+            const cols = parseCsvLine(lines[i]);
+            if (cols.length < 5) continue;
+            const get = (idx) => (idx >= 0 && idx < cols.length ? cols[idx] : "");
+            const brand = get(cBrand) || "General";
+            const name = get(cName) || "Remedy";
+            const category = get(cCat) || "Dilution";
+            const potency = get(cPot) || "30C";
+            const pack = get(cPack) || "30ml";
+            const cost = parseFloat(get(cCost)) || 0;
+            const sale = parseFloat(get(cSale)) || 0;
+            const disc = parseFloat(get(cDisc)) || 0;
+            const qty = parseFloat(get(cQty)) || 0;
+            const rack = get(cRack) || "";
+            const batch = get(cBatch) || "IMP-01";
+            const exp = normCsvDate(get(cExp));
+            const rawUnit = get(cItemType).toLowerCase();
+            let itemType = "sealed_bottle", unit = "bottle";
+            if (rawUnit.includes("drop")) { itemType = "loose_liquid"; unit = "ml"; }
+            else if (rawUnit.includes("pack") || rawUnit.includes("box")) { itemType = "sealed_pack"; unit = "pack"; }
+            else if (rawUnit.includes("gram") || rawUnit.includes("pill") || rawUnit.includes("glob")) { itemType = "loose_pills"; unit = "g"; }
+
+            const impKey = productIdentityKey({ brand, name, potency, pack_size: pack });
             if (existingKeys.has(impKey)) { skipped++; continue; }
             existingKeys.add(impKey);
             const sku = generateSku(brand, name, potency, pack);
             const stocks = {};
-            DB.branches.forEach((b) => { stocks[b.id] = b.id === STATE.activeBranchId ? Number(qty || 0) : 0; });
+            DB.branches.forEach((b) => { stocks[b.id] = b.id === STATE.activeBranchId ? qty : 0; });
+            maxId += 1;
             DB.products.push({
-              id: DB.products.length + 1, sku, barcode: String(890100200000 + DB.products.length + 1),
-              brand: brand || "General", name: name || "Remedy", category: category || "Dilution",
-              potency: potency || "30C", pack_size: pack || "30ml",
-              cost_price: Number(cost || 0), sale_price: Number(sale || 0), discount_pct: Number(disc || 0),
-              rack_location: rack || "", batch_no: batch || "IMP-01", expiry_date: exp || todayIso(365),
-              item_type: "sealed_bottle", unit: "bottle", tax_rate: 0, low_stock_alert: 10, last_sold_at: null, is_active: true, stocks,
+              id: maxId, sku, barcode: String(890100200000 + maxId),
+              brand, name, category, potency, pack_size: pack,
+              cost_price: cost, sale_price: sale, discount_pct: disc,
+              rack_location: rack, batch_no: batch, expiry_date: exp,
+              item_type: itemType, unit, tax_rate: 0, low_stock_alert: 10, last_sold_at: null, is_active: true, stocks,
             });
             added++;
           }

@@ -96,12 +96,21 @@
       .sort((x, y) => String(y.created_at || "").localeCompare(String(x.created_at || "")))
       .slice(0, 500);
 
+    const productMergeKey = (p) => {
+      if (!p || typeof p !== "object") return "";
+      const b = String(p.brand || "").trim().toLowerCase();
+      const n = String(p.name || "").trim().toLowerCase();
+      const pt = String(p.potency || "").trim().toLowerCase();
+      const pk = String(p.pack_size || "").trim().toLowerCase();
+      if (b || n) return `${b}|${n}|${pt}|${pk}`;
+      return String(p.sku || p.id || "");
+    };
     const permDeletedSkus = mergeStringUnion(localDB._permanently_deleted_skus, remoteDB._permanently_deleted_skus);
     const permDelSet = new Set(permDeletedSkus);
     const mergedProducts = mergeArrayByKey(
       localDB.products,
       remoteDB.products,
-      (p) => p.sku || String(p.id || ""),
+      productMergeKey,
       (a, b) => {
         // Keep archive/delete flags if either side archived with a newer timestamp
         const winner = pickNewerRecord(a, b);
@@ -112,7 +121,7 @@
           stocks: { ...(other.stocks || {}), ...(winner.stocks || {}) },
         };
       }
-    ).filter((p) => !(p && !p.is_active && p.sku && permDelSet.has(p.sku)));
+    ).filter((p) => !(p && !p.is_active && (permDelSet.has(productMergeKey(p)) || (p.sku && permDelSet.has(p.sku)))));
 
     const mergedCustomers = mergeArrayByKey(localDB.customers, remoteDB.customers, (c) => String(c.id || "") || (c.phone || c.name), pickNewerRecord);
     const mergedSuppliers = mergeArrayByKey(localDB.suppliers, remoteDB.suppliers, (s) => String(s.id || "") || s.name, pickNewerRecord);
