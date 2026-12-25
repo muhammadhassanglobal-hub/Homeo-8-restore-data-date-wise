@@ -932,3 +932,16 @@
       }
       .table-wrap { -webkit-overflow-scrolling: touch; }
     }
+
+/* Performance optimizations for 7,760+ medicines on Android WebView & Desktop */
+.product-tile {
+  content-visibility: auto;
+  contain-intrinsic-size: 0 112px;
+}
+#inv-table-body tr,
+#branch-matrix-body tr,
+#rep-expiry-body tr,
+#rep-slow-body tr {
+  content-visibility: auto;
+  contain-intrinsic-size: 0 44px;
+}

@@ -218,15 +218,30 @@
       } catch (_) {}
       if (migrateUserPasswords(DB)) { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(DB)); } catch (_) {} }
 
+      let _persistTimer = null;
+      let _persistDirty = false;
       function _rawPersistDB() {
         try {
+          _persistDirty = false;
           migrateUserPasswords(DB);
           localStorage.setItem(STORAGE_KEY, JSON.stringify(DB));
         } catch (_) {}
       }
-      function persistDB() {
+      window._flushLocalPersist = function () {
+        if (_persistDirty) {
+          clearTimeout(_persistTimer);
+          _rawPersistDB();
+        }
+      };
+      function persistDB(immediate = false) {
         DB._local_updated_at = new Date().toISOString();
-        _rawPersistDB();
+        _persistDirty = true;
+        clearTimeout(_persistTimer);
+        if (immediate || (DB.products && DB.products.length < 1000)) {
+          _rawPersistDB();
+        } else {
+          _persistTimer = setTimeout(_rawPersistDB, 250);
+        }
         if (typeof window._onNexoraDBPersisted === "function") {
           window._onNexoraDBPersisted();
         }
@@ -269,22 +284,54 @@
       function totalStock(p) { return Object.values(p.stocks || {}).reduce((a, b) => a + Number(b || 0), 0); }
       function branchStock(p, bid = STATE.activeBranchId) { return Number((p.stocks || {})[bid] || 0); }
 
+      let _todayMsCacheKey = "";
+      let _todayMsCacheVal = 0;
+      function _getTodayMs() {
+        const key = todayIso(0);
+        if (key !== _todayMsCacheKey) {
+          _todayMsCacheKey = key;
+          _todayMsCacheVal = Date.parse(key);
+        }
+        return _todayMsCacheVal;
+      }
+      const _expMsCache = new Map();
+      function _parseDateMsCached(s) {
+        if (!s) return NaN;
+        let v = _expMsCache.get(s);
+        if (v === undefined) {
+          v = Date.parse(s);
+          if (_expMsCache.size > 4000) _expMsCache.clear();
+          _expMsCache.set(s, v);
+        }
+        return v;
+      }
+      function _debounce(fn, wait = 180) {
+        let t = null;
+        return (...args) => {
+          clearTimeout(t);
+          t = setTimeout(() => fn(...args), wait);
+        };
+      }
+
       function productFlags(p, qty = null) {
         const q = qty !== null ? qty : totalStock(p);
         const low = p.low_stock_alert ?? DB.settings.low_stock_default;
         const isOut = q <= 0, isLow = !isOut && q <= low;
         let expiryStatus = "ok", daysToExp = null;
         if (p.expiry_date) {
-          daysToExp = Math.round((new Date(p.expiry_date) - new Date(todayIso(0))) / 86400000);
-          if (daysToExp < 0) expiryStatus = "expired";
-          else if (daysToExp <= DB.settings.near_expiry_days) expiryStatus = "near_expiry";
+          const expMs = _parseDateMsCached(p.expiry_date);
+          if (!isNaN(expMs)) {
+            daysToExp = Math.round((expMs - _getTodayMs()) / 86400000);
+            if (daysToExp < 0) expiryStatus = "expired";
+            else if (daysToExp <= DB.settings.near_expiry_days) expiryStatus = "near_expiry";
+          }
         }
         const slowWin = DB.settings.slow_stock_days || 45;
         let daysSinceSale = null, isSlow = false;
         if (q > 0) {
           if (!p.last_sold_at) isSlow = true;
           else {
-            daysSinceSale = Math.floor((Date.now() - new Date(p.last_sold_at).getTime()) / 86400000);
+            daysSinceSale = Math.floor((Date.now() - _parseDateMsCached(p.last_sold_at)) / 86400000);
             if (daysSinceSale >= slowWin) isSlow = true;
           }
         }
@@ -556,7 +603,9 @@
         if (lmPos) lmPos.addEventListener("click", () => { STATE.posLimit += 50; renderPosGrid(); });
       }
 
-      ["pos-search", "pos-filter-company", "pos-filter-category", "pos-filter-potency", "pos-filter-packing"].forEach((id) => $(id).addEventListener("input", () => { STATE.posLimit = 50; renderPosGrid(); }));
+      const _debouncedPosRender = _debounce(() => { STATE.posLimit = 50; renderPosGrid(); }, 180);
+      $("pos-search").addEventListener("input", _debouncedPosRender);
+      ["pos-filter-company", "pos-filter-category", "pos-filter-potency", "pos-filter-packing"].forEach((id) => $(id).addEventListener("change", () => { STATE.posLimit = 50; renderPosGrid(); }));
       $("pos-search").addEventListener("keydown", (e) => {
         if (e.key === "Enter") {
           e.preventDefault();
@@ -1397,7 +1446,8 @@
         });
       }
 
-      $("inv-search").addEventListener("input", () => { STATE.invLimit = 50; renderInventoryTable(); });
+      const _debouncedInvRender = _debounce(() => { STATE.invLimit = 50; renderInventoryTable(); }, 180);
+      $("inv-search").addEventListener("input", _debouncedInvRender);
       $("inv-filter-pills").addEventListener("click", (e) => {
         const pill = e.target.closest(".pill");
         if (!pill) return;
@@ -1792,8 +1842,14 @@
       // TAB 6: BRANCHES & TRANSFERS
       // =====================
       function renderBranchesTab() {
+        const activeProds = DB.products.filter((p) => p.is_active);
+        if (!STATE.branchLimit) STATE.branchLimit = 50;
+        const shownBr = activeProds.slice(0, STATE.branchLimit);
+        const remBr = activeProds.length - shownBr.length;
         $("branch-matrix-head").innerHTML = `<tr><th>SKU</th><th>Medicine</th><th>Potency</th>${DB.branches.map((b) => `<th class="text-right">${esc(b.name)}</th>`).join("")}<th class="text-right">Total</th></tr>`;
-        $("branch-matrix-body").innerHTML = DB.products.filter((p) => p.is_active).map((p) => `<tr><td>${esc(p.sku)}</td><td><strong>${esc(p.name)}</strong></td><td><span class="badge badge-potency">${esc(p.potency)}</span></td>${DB.branches.map((b) => `<td class="text-right">${fmtNum(p.stocks[b.id] || 0)}</td>`).join("")}<td class="text-right"><strong>${fmtNum(totalStock(p))}</strong></td></tr>`).join("");
+        $("branch-matrix-body").innerHTML = shownBr.map((p) => `<tr><td>${esc(p.sku)}</td><td><strong>${esc(p.name)}</strong></td><td><span class="badge badge-potency">${esc(p.potency)}</span></td>${DB.branches.map((b) => `<td class="text-right">${fmtNum(p.stocks[b.id] || 0)}</td>`).join("")}<td class="text-right"><strong>${fmtNum(totalStock(p))}</strong></td></tr>`).join("") + (remBr > 0 ? `<tr><td colspan="${DB.branches.length + 4}" style="text-align:center;padding:10px;"><button type="button" id="branch-load-more-btn" class="btn btn-ghost btn-sm">Load More (${fmtNum(remBr)} remaining)</button></td></tr>` : "");
+        const lmBr = $("branch-load-more-btn");
+        if (lmBr) lmBr.addEventListener("click", () => { STATE.branchLimit += 50; renderBranchesTab(); });
         $("transfer-table-body").innerHTML = DB.transfers.length ? DB.transfers.map((t) => `<tr><td><strong>${esc(t.transfer_no)}</strong></td><td>${esc(fmtDate(t.created_at))}</td><td>${esc(t.product_name)}</td><td>${esc(t.from_name)}</td><td>${esc(t.to_name)}</td><td class="text-right">${fmtNum(t.qty)}</td><td>${esc(t.by)}</td><td>${esc(t.note)}</td></tr>`).join("") : `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:16px;">No transfers yet.</td></tr>`;
       }
       $("branch-add-btn").addEventListener("click", () => {
@@ -1802,7 +1858,7 @@
       });
       $("transfer-new-btn").addEventListener("click", () => {
         const brOpts = DB.branches.map((b) => `<option value="${b.id}">${esc(b.name)}</option>`).join("");
-        const prodOpts = DB.products.filter((p) => p.is_active).map((p) => `<option value="${p.id}">${esc(p.name)} (${esc(p.potency)})</option>`).join("");
+        const prodOpts = DB.products.filter((p) => p.is_active).slice(0, 300).map((p) => `<option value="${p.id}">${esc(p.name)} (${esc(p.potency)})</option>`).join("");
         openModal(`<div class="modal-header"><h3>Transfer Stock</h3><button class="btn btn-ghost btn-sm" data-close-modal type="button">✕</button></div><form id="trf-form"><div class="form-grid-2"><div class="form-group"><label>From</label><select id="tf-from">${brOpts}</select></div><div class="form-group"><label>To</label><select id="tf-to">${brOpts}</select></div></div><div class="form-grid-2"><div class="form-group"><label>Medicine</label><select id="tf-prod">${prodOpts}</select></div><div class="form-group"><label>Qty</label><input type="number" id="tf-qty" value="5" required /></div></div><div class="modal-footer"><button type="submit" class="btn btn-primary">Transfer</button></div></form>`, "modal-sm");
         if (DB.branches.length > 1) $("tf-to").selectedIndex = 1;
         $("trf-form").addEventListener("submit", (e) => {
@@ -2087,7 +2143,9 @@
         renderSlowMovingTable();
 
         const expRows = DB.products.filter((p) => p.is_active && p.expiry_date).map((p) => ({ p, f: productFlags(p) })).filter((x) => x.f.expiryStatus !== "ok");
-        $("rep-expiry-body").innerHTML = expRows.length ? expRows.map(({ p, f }) => `<tr><td>${esc(p.sku)}</td><td><strong>${esc(p.name)}</strong></td><td><span class="badge badge-potency">${esc(p.potency)}</span></td><td>${esc(p.batch_no)}</td><td>${esc(p.rack_location)}</td><td class="text-right">${fmtNum(totalStock(p))}</td><td>${esc(p.expiry_date)}</td><td class="text-right">${f.daysToExp}</td><td><span class="badge ${f.daysToExp < 0 ? "badge-danger" : "badge-low"}">${f.daysToExp < 0 ? "Expired" : "Near Expiry"}</span></td></tr>`).join("") : `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:14px;">No expiring batches.</td></tr>`;
+        const expShown = expRows.slice(0, 50);
+        const expRem = expRows.length - expShown.length;
+        $("rep-expiry-body").innerHTML = expShown.length ? expShown.map(({ p, f }) => `<tr><td>${esc(p.sku)}</td><td><strong>${esc(p.name)}</strong></td><td><span class="badge badge-potency">${esc(p.potency)}</span></td><td>${esc(p.batch_no)}</td><td>${esc(p.rack_location)}</td><td class="text-right">${fmtNum(totalStock(p))}</td><td>${esc(p.expiry_date)}</td><td class="text-right">${f.daysToExp}</td><td><span class="badge ${f.daysToExp < 0 ? "badge-danger" : "badge-low"}">${f.daysToExp < 0 ? "Expired" : "Near Expiry"}</span></td></tr>`).join("") + (expRem > 0 ? `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:10px;">Showing first 50 of ${fmtNum(expRows.length)} items</td></tr>` : "") : `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:14px;">No expiring batches.</td></tr>`;
 
         $("exp-table-body").innerHTML = DB.expenses.map((e, i) => `<tr><td>${esc(fmtDate(e.created_at))}</td><td>${esc(e.category)}</td><td>${esc(e.note)}</td><td class="text-right">${fmtMoney(e.amount)}</td><td><button class="btn btn-danger btn-sm exp-rm" data-idx="${i}" type="button">✕</button></td></tr>`).join("");
         $("exp-table-body").querySelectorAll(".exp-rm").forEach((b) => b.addEventListener("click", () => { DB.expenses.splice(Number(b.dataset.idx), 1); persistDB(); renderReportsTab(); }));
@@ -2122,8 +2180,10 @@
           else { const th = STATE.slowFilter === "default" ? f.slowWin : Number(STATE.slowFilter); if (p.last_sold_at && f.daysSinceSale < th) return; }
           const v = totalStock(p) * p.cost_price; tied += v; rows.push({ p, days: f.daysSinceSale, val: v });
         });
-        $("slow-summary-line").textContent = `${rows.length} slow-moving items | Tied-Up Value: ${fmtMoney(tied)}`;
-        $("rep-slow-body").innerHTML = rows.length ? rows.map(({ p, days, val }) => `<tr><td>${esc(p.sku)}</td><td><strong>${esc(p.name)}</strong></td><td><span class="badge badge-potency">${esc(p.potency)}</span></td><td>${esc(p.rack_location)}</td><td class="text-right">${fmtNum(totalStock(p))}</td><td class="text-right"><span class="badge badge-slow">${days == null ? "Never Sold" : days + "d"}</span></td><td class="text-right">${fmtMoney(val)}</td><td>${esc(p.expiry_date || "-")}</td></tr>`).join("") : `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:14px;">None.</td></tr>`;
+        const slowShown = rows.slice(0, 50);
+        const slowRem = rows.length - slowShown.length;
+        $("slow-summary-line").textContent = `${fmtNum(rows.length)} slow-moving items | Tied-Up Value: ${fmtMoney(tied)}`;
+        $("rep-slow-body").innerHTML = slowShown.length ? slowShown.map(({ p, days, val }) => `<tr><td>${esc(p.sku)}</td><td><strong>${esc(p.name)}</strong></td><td><span class="badge badge-potency">${esc(p.potency)}</span></td><td>${esc(p.rack_location)}</td><td class="text-right">${fmtNum(totalStock(p))}</td><td class="text-right"><span class="badge badge-slow">${days == null ? "Never Sold" : days + "d"}</span></td><td class="text-right">${fmtMoney(val)}</td><td>${esc(p.expiry_date || "-")}</td></tr>`).join("") + (slowRem > 0 ? `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:10px;">Showing first 50 of ${fmtNum(rows.length)} slow-moving items</td></tr>` : "") : `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:14px;">None.</td></tr>`;
       }
       $("slow-filter-pills").addEventListener("click", (e) => {
         const p = e.target.closest(".pill"); if (!p) return;
@@ -2300,3 +2360,7 @@
       };
 
 })();
+
+window.addEventListener("beforeunload", () => { if (typeof window._flushLocalPersist === "function") window._flushLocalPersist(); });
+window.addEventListener("pagehide", () => { if (typeof window._flushLocalPersist === "function") window._flushLocalPersist(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden && typeof window._flushLocalPersist === "function") window._flushLocalPersist(); });

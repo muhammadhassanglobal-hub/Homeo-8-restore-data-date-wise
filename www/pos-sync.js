@@ -616,7 +616,7 @@
       _fbDirty = true;
       setTopbarCloudState("syncing", "Saving to Cloud...");
       clearTimeout(_fbPushTimer);
-      _fbPushTimer = setTimeout(() => fbPushSnapshot(true), 500);
+      _fbPushTimer = setTimeout(() => fbPushSnapshot(true), 2500);
     }
   };
 
