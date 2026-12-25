@@ -1,4 +1,4 @@
-name: Build Windows EXE (Nexora Hemopathic v2.6)
+name: Build Windows EXE & Installer (Nexora Hemopathic v3.5)
 
 on:
   push:
@@ -23,10 +23,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
-      - name: Compile Standalone Windows EXE (No Console, App Window)
+      - name: Compile Standalone Windows EXE (No Console, Auto-Exit App Window)
         run: |
           pyinstaller --noconfirm --onefile --noconsole `
-            --name "Nexora_Hemopathic_v2.6" `
+            --name "Nexora_Hemopathic_v3.5" `
             --icon "assets\app-icon.ico" `
             --add-data "frontend;frontend" `
             --add-data "assets;assets" `
@@ -43,8 +43,19 @@ jobs:
             --hidden-import "pymysql" `
             desktop_launcher.py
 
-      - name: Upload Windows EXE Artifact
+      - name: Install Inno Setup & Build Windows Setup.exe Installer
+        run: |
+          choco install innosetup -y
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer_nexora.iss
+
+      - name: Upload Portable EXE Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Nexora_Hemopathic_v2.6_Windows_EXE
-          path: dist/Nexora_Hemopathic_v2.6.exe
+          name: Nexora_Hemopathic_v3.5_Portable_EXE
+          path: dist/Nexora_Hemopathic_v3.5.exe
+
+      - name: Upload Proper Windows Setup Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nexora_Hemopathic_v3.5_Windows_Setup_Installer
+          path: dist_installer/Nexora_Hemopathic_v3.5_Setup.exe
